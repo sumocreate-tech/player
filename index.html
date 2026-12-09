@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>音声プレイヤー</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#1f6feb">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="音声再生">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" href="icon-192.png">
+<style>
+:root{--bg:#0f1419;--card:#1a212b;--line:#2a3441;--text:#e8edf2;--sub:#8b98a8;--acc:#1f6feb;--acc2:#4c9aff}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"Hiragino Sans","Noto Sans JP",sans-serif}
+body{display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+header{display:flex;gap:8px;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line)}
+header h1{font-size:16px;margin:0;flex:1}
+button,.btn{font:inherit;color:var(--text);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 12px;cursor:pointer}
+button:active,.btn:active{background:var(--line)}
+.btn.primary,button.primary{background:var(--acc);border-color:var(--acc)}
+input[type=file]{display:none}
+#list{flex:1;overflow-y:auto;padding:6px 8px}
+.item{display:flex;gap:10px;align-items:center;padding:11px 10px;border-radius:10px;cursor:pointer}
+.item:active{background:var(--card)}
+.item.cur{background:var(--card);outline:1px solid var(--acc)}
+.item .n{width:28px;text-align:right;color:var(--sub);font-size:12px;flex:none}
+.item .t{flex:1;min-width:0}
+.item .t b{display:block;font-weight:500;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.item .t small{display:block;color:var(--sub);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.item.cur .n{color:var(--acc2)}
+.empty{text-align:center;color:var(--sub);padding:60px 20px;line-height:1.9}
+#player{border-top:1px solid var(--line);background:var(--card);padding:10px 14px 12px}
+#title{font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-bottom:6px}
+.seek{display:flex;gap:8px;align-items:center;font-size:12px;color:var(--sub);font-variant-numeric:tabular-nums}
+.seek input{flex:1;accent-color:var(--acc)}
+.ctrl{display:flex;justify-content:center;align-items:center;gap:8px;margin-top:8px}
+.ctrl button{min-width:48px;font-size:15px}
+.ctrl .play{background:var(--acc);border-color:var(--acc);min-width:64px;font-size:20px;padding:8px 16px}
+.opts{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;margin-top:8px}
+.opts button{font-size:12px;padding:6px 10px}
+.opts button.on{background:var(--acc);border-color:var(--acc)}
+.opts select{font:inherit;font-size:12px;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:6px}
+#status{font-size:11px;color:var(--sub);padding:0 14px 6px}
+</style>
+</head>
+<body>
+<header>
+  <h1>🎧 リスニング</h1>
+  <label class="btn primary" for="dirIn">フォルダ</label>
+  <label class="btn" for="fileIn">ファイル</label>
+  <button id="clearBtn" title="保存済みを削除">🗑</button>
+  <input type="file" id="dirIn" webkitdirectory multiple>
+  <input type="file" id="fileIn" accept="audio/*,.mp3,.m4a,.wav,.ogg,.aac,.flac" multiple>
+</header>
+<div id="status"></div>
+<div id="list"><div class="empty">右上の「フォルダ」から<br>音声ファイルが入ったフォルダを選んでね<br><small>一度読み込むと端末に保存されて、次回から選び直し不要</small></div></div>
+<div id="player">
+  <div id="title">未選択</div>
+  <div class="seek"><span id="cur">0:00</span><input type="range" id="seek" min="0" max="1000" value="0"><span id="dur">0:00</span></div>
+  <div class="ctrl">
+    <button id="prev">⏮</button>
+    <button id="back">−5s</button>
+    <button id="play" class="play">▶</button>
+    <button id="fwd">+5s</button>
+    <button id="next">⏭</button>
+  </div>
+  <div class="opts">
+    <select id="speed">
+      <option value="0.5">0.5x</option><option value="0.75">0.75x</option><option value="0.9">0.9x</option>
+      <option value="1" selected>1.0x</option><option value="1.1">1.1x</option><option value="1.25">1.25x</option>
+      <option value="1.5">1.5x</option><option value="2">2.0x</option>
+    </select>
+    <button id="auto" class="on">連続再生</button>
+    <button id="rep">1曲リピート</button>
+    <button id="ab">A-B: off</button>
+  </div>
+</div>
+<audio id="au" preload="metadata" playsinline></audio>
+
+<script>
+const $=id=>document.getElementById(id);
+const au=$("au");
+let tracks=[];      // {name,path,blob,url}
+let idx=-1, autoNext=true, repeatOne=false;
+let abA=null, abB=null;
+const AUDIO_RE=/\.(mp3|m4a|wav|ogg|oga|aac|flac|opus|webm|mp4)$/i;
+const collator=new Intl.Collator("ja",{numeric:true,sensitivity:"base"});
+
+/* ---------- IndexedDB ---------- */
+const DB="listenPlayer";
+function openDB(){return new Promise((res,rej)=>{const r=indexedDB.open(DB,1);
+  r.onupgradeneeded=()=>r.result.createObjectStore("files",{keyPath:"path"});
+  r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);});}
+async function dbPutAll(items){const db=await openDB();return new Promise((res,rej)=>{
+  const tx=db.transaction("files","readwrite");const s=tx.objectStore("files");s.clear();
+  items.forEach(t=>s.put({path:t.path,name:t.name,blob:t.blob}));
+  tx.oncomplete=()=>res();tx.onerror=()=>rej(tx.error);});}
+async function dbGetAll(){const db=await openDB();return new Promise((res,rej)=>{
+  const r=db.transaction("files").objectStore("files").getAll();r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);});}
+async function dbClear(){const db=await openDB();return new Promise(res=>{
+  const tx=db.transaction("files","readwrite");tx.objectStore("files").clear();tx.oncomplete=()=>res();});}
+
+/* ---------- load ---------- */
+function setTracks(items,keepIdx){
+  tracks.forEach(t=>t.url&&URL.revokeObjectURL(t.url));
+  tracks=items.map(f=>({name:f.name,path:f.path,blob:f.blob,url:null}))
+    .sort((a,b)=>collator.compare(a.path,b.path));
+  renderList();
+  const last=localStorage.getItem("lastPath");
+  const i=tracks.findIndex(t=>t.path===last);
+  if(tracks.length){ select(keepIdx&&i>=0?i:0,false,keepIdx&&i>=0?parseFloat(localStorage.getItem("lastTime")||0):0); }
+  $("status").textContent=tracks.length?`${tracks.length}ファイル`:"";
+}
+async function onPick(files){
+  const arr=[...files].filter(f=>AUDIO_RE.test(f.name)||f.type.startsWith("audio/"))
+    .map(f=>({name:f.name,path:f.webkitRelativePath||f.name,blob:f}));
+  if(!arr.length){$("status").textContent="音声ファイルが見つからなかった";return;}
+  localStorage.removeItem("lastPath");localStorage.removeItem("lastTime");
+  setTracks(arr,false);
+  try{await dbPutAll(arr);$("status").textContent=`${arr.length}ファイル（端末に保存済み）`;}
+  catch(e){$("status").textContent=`${arr.length}ファイル（保存に失敗：今回のみ有効）`;}
+}
+$("dirIn").onchange=e=>{onPick(e.target.files);e.target.value="";};
+$("fileIn").onchange=e=>{onPick(e.target.files);e.target.value="";};
+$("clearBtn").onclick=async()=>{
+  if(!confirm("端末に保存した音声を削除する？"))return;
+  au.pause();au.removeAttribute("src");await dbClear();tracks=[];idx=-1;
+  localStorage.removeItem("lastPath");localStorage.removeItem("lastTime");
+  $("title").textContent="未選択";$("list").innerHTML='<div class="empty">削除したよ。フォルダを選び直してね</div>';$("status").textContent="";
+};
+
+/* ---------- list ---------- */
+function renderList(){
+  const el=$("list");el.innerHTML="";
+  tracks.forEach((t,i)=>{
+    const d=document.createElement("div");d.className="item"+(i===idx?" cur":"");
+    const dir=t.path.includes("/")?t.path.split("/").slice(0,-1).join("/"):"";
+    d.innerHTML=`<span class="n">${i+1}</span><span class="t"><b></b>${dir?"<small></small>":""}</span>`;
+    d.querySelector("b").textContent=t.name.replace(AUDIO_RE,"");
+    if(dir)d.querySelector("small").textContent=dir;
+    d.onclick=()=>select(i,true);
+    el.appendChild(d);
+  });
+}
+function markCur(){
+  document.querySelectorAll(".item").forEach((e,i)=>e.classList.toggle("cur",i===idx));
+  const c=document.querySelector(".item.cur");if(c)c.scrollIntoView({block:"nearest"});
+}
+
+/* ---------- playback ---------- */
+function select(i,play,startAt=0){
+  if(i<0||i>=tracks.length)return;
+  idx=i;const t=tracks[i];
+  if(!t.url)t.url=URL.createObjectURL(t.blob);
+  au.src=t.url;au.playbackRate=parseFloat($("speed").value);
+  abA=abB=null;$("ab").textContent="A-B: off";$("ab").classList.remove("on");
+  au.onloadedmetadata=()=>{if(startAt>0&&startAt<au.duration)au.currentTime=startAt;};
+  $("title").textContent=t.name.replace(AUDIO_RE,"");
+  localStorage.setItem("lastPath",t.path);
+  markCur();updateMedia();
+  if(play)au.play().catch(()=>{});
+}
+function fmt(s){if(!isFinite(s))return"0:00";s=Math.floor(s);return Math.floor(s/60)+":"+String(s%60).padStart(2,"0");}
+$("play").onclick=()=>{if(idx<0&&tracks.length)select(0,true);else au.paused?au.play():au.pause();};
+$("prev").onclick=()=>{if(au.currentTime>3)au.currentTime=0;else select(idx-1,true);};
+$("next").onclick=()=>select(idx+1,true);
+$("back").onclick=()=>au.currentTime=Math.max(0,au.currentTime-5);
+$("fwd").onclick=()=>au.currentTime=Math.min(au.duration||0,au.currentTime+5);
+$("speed").onchange=e=>au.playbackRate=parseFloat(e.target.value);
+$("auto").onclick=e=>{autoNext=!autoNext;e.target.classList.toggle("on",autoNext);};
+$("rep").onclick=e=>{repeatOne=!repeatOne;e.target.classList.toggle("on",repeatOne);};
+$("ab").onclick=e=>{
+  if(abA===null){abA=au.currentTime;e.target.textContent="A: "+fmt(abA)+" → B?";e.target.classList.add("on");}
+  else if(abB===null){abB=au.currentTime;if(abB<=abA){abA=abB=null;e.target.textContent="A-B: off";e.target.classList.remove("on");return;}
+    e.target.textContent=`A-B: ${fmt(abA)}–${fmt(abB)}`;au.currentTime=abA;}
+  else{abA=abB=null;e.target.textContent="A-B: off";e.target.classList.remove("on");}
+};
+au.onplay=()=>{$("play").textContent="⏸";};
+au.onpause=()=>{$("play").textContent="▶";};
+au.onended=()=>{
+  if(repeatOne){au.currentTime=0;au.play();}
+  else if(autoNext&&idx<tracks.length-1)select(idx+1,true);
+};
+let seeking=false;
+$("seek").oninput=()=>{seeking=true;$("cur").textContent=fmt($("seek").value/1000*au.duration);};
+$("seek").onchange=()=>{au.currentTime=$("seek").value/1000*au.duration;seeking=false;};
+let lastSave=0;
+au.ontimeupdate=()=>{
+  if(abA!==null&&abB!==null&&au.currentTime>=abB)au.currentTime=abA;
+  if(!seeking){$("cur").textContent=fmt(au.currentTime);
+    $("seek").value=au.duration?au.currentTime/au.duration*1000:0;}
+  $("dur").textContent=fmt(au.duration);
+  const now=Date.now();if(now-lastSave>2000){lastSave=now;localStorage.setItem("lastTime",au.currentTime);}
+};
+
+/* ---------- media session & keys ---------- */
+function updateMedia(){
+  if(!("mediaSession"in navigator)||idx<0)return;
+  navigator.mediaSession.metadata=new MediaMetadata({title:tracks[idx].name.replace(AUDIO_RE,""),artist:"リスニング"});
+}
+if("mediaSession"in navigator){
+  const m=navigator.mediaSession;
+  m.setActionHandler("play",()=>au.play());
+  m.setActionHandler("pause",()=>au.pause());
+  m.setActionHandler("previoustrack",()=>$("prev").click());
+  m.setActionHandler("nexttrack",()=>$("next").click());
+  m.setActionHandler("seekbackward",()=>$("back").click());
+  m.setActionHandler("seekforward",()=>$("fwd").click());
+}
+document.addEventListener("keydown",e=>{
+  if(e.target.tagName==="SELECT"||e.target.type==="range")return;
+  if(e.code==="Space"){e.preventDefault();$("play").click();}
+  else if(e.code==="ArrowLeft")$("back").click();
+  else if(e.code==="ArrowRight")$("fwd").click();
+});
+
+/* ---------- init ---------- */
+(async()=>{
+  try{const saved=await dbGetAll();
+    if(saved.length){setTracks(saved,true);$("status").textContent=`${saved.length}ファイル（前回の保存分）`;}
+  }catch(e){}
+})();
+if("serviceWorker"in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});
+</script>
+</body>
+</html>
